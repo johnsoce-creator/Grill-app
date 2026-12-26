@@ -21,11 +21,46 @@ pre{white-space:pre-wrap;word-break:break-all;font-size:13px}
 <div>Grill<b id="grill">--</b></div>
 <div>Set to<b id="set">--</b></div>
 <div>Probe 1<b id="p1">--</b></div>
+<pre id="info"></pre>
 <pre id="log"></pre>
 <script>
 // Mongoose OS Bluetooth IDs
 const DBG='5f6d4f53-5f44-4247-5f53-56435f49445f';
 const DBGLOG='306d4f53-5f44-4247-5f6c-6f675f5f5f30';
+const RPC='5f6d4f53-5f52-5043-5f53-56435f49445f';
+const DATA='5f6d4f53-5f52-5043-5f64-6174615f5f5f';
+const TX='5f6d4f53-5f52-5043-5f74-785f63746c5f';
+const RX='5f6d4f53-5f52-5043-5f72-785f63746c5f';
+
+// Ask the grill to describe a command. This does not run it.
+async function describe(server){
+  const svc=await server.getPrimaryService(RPC);
+  const data=await svc.getCharacteristic(DATA);
+  const tx=await svc.getCharacteristic(TX);
+  const rx=await svc.getCharacteristic(RX);
+  const body=new TextEncoder().encode(JSON.stringify(
+    {id:1,method:'RPC.Describe',params:{name:'SetTemperature'}}));
+  const len=new Uint8Array(4);
+  new DataView(len.buffer).setUint32(0,body.length);
+  await tx.writeValue(len);
+  for(let i=0;i<body.length;i+=20) await data.writeValue(body.slice(i,i+20));
+  let size=0;
+  for(let t=0;t<50&&!size;t++){
+    await new Promise(r=>setTimeout(r,200));
+    size=(await rx.readValue()).getUint32(0);
+  }
+  if(!size) throw new Error('no reply');
+  const dec=new TextDecoder();
+  let text='', got=0;
+  while(got<size){
+    const part=await data.readValue();
+    if(!part.byteLength) break;
+    got+=part.byteLength;
+    text+=dec.decode(part,{stream:true});
+  }
+  return text;
+}
+
 const $=i=>document.getElementById(i);
 const out=$('log');
 const log=m=>out.textContent+=m+'\n';
@@ -57,7 +92,7 @@ function feed(text){
 $('connect').onclick=async()=>{
   try{
     const device=await navigator.bluetooth.requestDevice(
-      {filters:[{namePrefix:'LFS-'}],optionalServices:[DBG]});
+      {filters:[{namePrefix:'LFS-'}],optionalServices:[DBG,RPC]});
     $('state').textContent='Connecting...';
     device.addEventListener('gattserverdisconnected',
       ()=>$('state').textContent='Disconnected. Readings are old.');
@@ -68,10 +103,12 @@ $('connect').onclick=async()=>{
       e=>feed(dec.decode(e.target.value,{stream:true})));
     await c.startNotifications();
     $('state').textContent='Connected. Waiting for data...';
+    try{$('info').textContent='SetTemperature: '+await describe(server)}
+    catch(e){$('info').textContent='Describe failed: '+e.message}
   }catch(e){log('Error: '+e.message)}
 };
 
-document.getElementById('copy').onclick=()=>navigator.clipboard.writeText(out.textContent);
+document.getElementById('copy').onclick=()=>navigator.clipboard.writeText($('info').textContent+'\n'+out.textContent);
 </script>
 </body>
 </html>
