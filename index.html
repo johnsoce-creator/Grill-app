@@ -18,6 +18,7 @@ pre{white-space:pre-wrap;word-break:break-all;font-size:13px}
 <p>Read-only: it asks the grill for information and changes nothing.</p>
 <button id="connect">Connect</button>
 <button id="copy">Copy log</button>
+<button id="save" disabled>Save grill code</button>
 <p id="state">Not connected</p>
 <div>Grill<b id="grill">--</b></div>
 <div>Set to<b id="set">--</b></div>
@@ -60,6 +61,20 @@ async function ask(server,method,params){
     if(!part.byteLength) break;
     got+=part.byteLength;
     text+=dec.decode(part,{stream:true});
+  }
+  return text;
+}
+
+let code='';
+async function readFile(server,filename){
+  let text='', offset=0, left=1;
+  while(left>0){
+    const reply=JSON.parse(await ask(server,'FS.Get',{filename,offset,len:512}));
+    if(reply.error) throw new Error(reply.error.message);
+    const chunk=atob(reply.result.data);
+    if(!chunk.length) break;
+    text+=chunk; offset+=chunk.length; left=reply.result.left;
+    $('info').textContent='Reading '+filename+': '+left+' bytes left';
   }
   return text;
 }
@@ -118,15 +133,27 @@ $('connect').onclick=async()=>{
     });
     await c.startNotifications();
     $('state').textContent='Connected. Waiting for data...';
-    $('info').textContent='';
-    for(const m of ['Sys.GetInfo','FS.List']){
-      try{$('info').textContent+=m+': '+await ask(server,m,{})+'\n\n'}
-      catch(e){$('info').textContent+=m+' failed: '+e.message+'\n\n'}
-    }
+    code='';
+    try{
+      // Only these two program files. Never the key or config files.
+      for(const name of ['init.js','app.js']){
+        const text=await readFile(server,name);
+        code+='===== '+name+' =====\n'+text+'\n';
+      }
+      $('info').textContent='Done. Tap Save grill code.';
+      $('save').disabled=false;
+    }catch(e){$('info').textContent='Read failed: '+e.message}
   }catch(e){log('Error: '+e.message)}
 };
 
 document.getElementById('copy').onclick=()=>navigator.clipboard.writeText($('events').textContent+'\n'+$('info').textContent+'\n'+out.textContent);
+
+$('save').onclick=()=>{
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(new Blob([code],{type:'text/plain'}));
+  link.download='grill-code.txt';
+  link.click();
+};
 </script>
 </body>
 </html>
