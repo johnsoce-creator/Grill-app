@@ -21,6 +21,8 @@ pre{white-space:pre-wrap;word-break:break-all;font-size:13px}
 <div>Grill<b id="grill">--</b></div>
 <div>Set to<b id="set">--</b></div>
 <div>Probe 1<b id="p1">--</b></div>
+<p>Captured messages (kept while connected):</p>
+<pre id="events"></pre>
 <pre id="info"></pre>
 <pre id="log"></pre>
 <script>
@@ -76,6 +78,15 @@ function show(d){
   $('state').textContent='Updated '+new Date().toLocaleTimeString();
 }
 
+// Keep everything except the routine temperature polling
+const seen=[];
+function capture(text){
+  if(/<==BT:\s+254 01[12]|=> BT: 0xFE 0x0[BC]/.test(text)) return;
+  seen.push(new Date().toLocaleTimeString()+' '+text.trim());
+  if(seen.length>80) seen.shift();
+  $('events').textContent=seen.join('\n');
+}
+
 let buf='';
 function feed(text){
   buf+=text;
@@ -100,7 +111,10 @@ $('connect').onclick=async()=>{
     const c=await (await server.getPrimaryService(DBG)).getCharacteristic(DBGLOG);
     const dec=new TextDecoder();
     c.addEventListener('characteristicvaluechanged',
-      e=>feed(dec.decode(e.target.value,{stream:true})));
+      e=>{
+      const text=dec.decode(e.target.value,{stream:true});
+      capture(text); feed(text);
+    });
     await c.startNotifications();
     $('state').textContent='Connected. Waiting for data...';
     try{$('info').textContent='SetTemperature: '+await describe(server)}
@@ -108,7 +122,7 @@ $('connect').onclick=async()=>{
   }catch(e){log('Error: '+e.message)}
 };
 
-document.getElementById('copy').onclick=()=>navigator.clipboard.writeText($('info').textContent+'\n'+out.textContent);
+document.getElementById('copy').onclick=()=>navigator.clipboard.writeText($('events').textContent+'\n'+$('info').textContent+'\n'+out.textContent);
 </script>
 </body>
 </html>
