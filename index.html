@@ -9,6 +9,7 @@
 body{font:16px system-ui,sans-serif;margin:16px}
 button{font-size:18px;padding:12px 16px;margin:0 8px 8px 0}
 b{display:block;font-size:56px;margin-bottom:12px}
+#info{user-select:text}
 pre{white-space:pre-wrap;word-break:break-all;font-size:13px}
 </style>
 </head>
@@ -34,14 +35,14 @@ const DATA='5f6d4f53-5f52-5043-5f64-6174615f5f5f';
 const TX='5f6d4f53-5f52-5043-5f74-785f63746c5f';
 const RX='5f6d4f53-5f52-5043-5f72-785f63746c5f';
 
-// Ask the grill to describe a command. This does not run it.
-async function describe(server){
+// Read-only questions for the grill
+async function ask(server,method,params){
   const svc=await server.getPrimaryService(RPC);
   const data=await svc.getCharacteristic(DATA);
   const tx=await svc.getCharacteristic(TX);
   const rx=await svc.getCharacteristic(RX);
   const body=new TextEncoder().encode(JSON.stringify(
-    {id:1,method:'RPC.Describe',params:{name:'SetTemperature'}}));
+    {id:1,method,params}));
   const len=new Uint8Array(4);
   new DataView(len.buffer).setUint32(0,body.length);
   await tx.writeValue(len);
@@ -117,8 +118,11 @@ $('connect').onclick=async()=>{
     });
     await c.startNotifications();
     $('state').textContent='Connected. Waiting for data...';
-    try{$('info').textContent='SetTemperature: '+await describe(server)}
-    catch(e){$('info').textContent='Describe failed: '+e.message}
+    $('info').textContent='';
+    for(const m of ['Sys.GetInfo','FS.List']){
+      try{$('info').textContent+=m+': '+await ask(server,m,{})+'\n\n'}
+      catch(e){$('info').textContent+=m+' failed: '+e.message+'\n\n'}
+    }
   }catch(e){log('Error: '+e.message)}
 };
 
