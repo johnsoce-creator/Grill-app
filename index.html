@@ -8,6 +8,7 @@
 :root{color-scheme:light dark}
 body{font:16px system-ui,sans-serif;margin:16px}
 button{font-size:18px;padding:12px 16px;margin:0 8px 8px 0}
+b{display:block;font-size:56px;margin-bottom:12px}
 pre{white-space:pre-wrap;word-break:break-all;font-size:13px}
 </style>
 </head>
@@ -16,69 +17,57 @@ pre{white-space:pre-wrap;word-break:break-all;font-size:13px}
 <p>Read-only: it asks the grill for information and changes nothing.</p>
 <button id="connect">Connect</button>
 <button id="copy">Copy log</button>
+<p id="state">Not connected</p>
+<div>Grill<b id="grill">--</b></div>
+<div>Set to<b id="set">--</b></div>
+<div>Probe 1<b id="p1">--</b></div>
 <pre id="log"></pre>
 <script>
 // Mongoose OS Bluetooth IDs
-const RPC='5f6d4f53-5f52-5043-5f53-56435f49445f';
-const DATA='5f6d4f53-5f52-5043-5f64-6174615f5f5f';
-const TX='5f6d4f53-5f52-5043-5f74-785f63746c5f';
-const RX='5f6d4f53-5f52-5043-5f72-785f63746c5f';
 const DBG='5f6d4f53-5f44-4247-5f53-56435f49445f';
 const DBGLOG='306d4f53-5f44-4247-5f6c-6f675f5f5f30';
-
-const out=document.getElementById('log');
+const $=i=>document.getElementById(i);
+const out=$('log');
 const log=m=>out.textContent+=m+'\n';
-const dec=new TextDecoder(), enc=new TextEncoder();
-let data, tx, rx, id=0;
 
-async function call(method){
-  const body=enc.encode(JSON.stringify({id:++id,method,params:{}}));
-  const len=new Uint8Array(4);
-  new DataView(len.buffer).setUint32(0,body.length);
-  await tx.writeValue(len);
-  for(let i=0;i<body.length;i+=20) await data.writeValue(body.slice(i,i+20));
-  let size=0;
-  for(let t=0;t<50&&!size;t++){
-    await new Promise(r=>setTimeout(r,200));
-    size=(await rx.readValue()).getUint32(0);
-  }
-  if(!size) throw new Error('no reply');
-  let text='', got=0;
-  const stream=new TextDecoder();
-  while(got<size){
-    const part=await data.readValue();
-    if(!part.byteLength) break;
-    got+=part.byteLength;
-    text+=stream.decode(part,{stream:true});
-  }
-  return text;
+// Pull temperatures out of one status message from the grill
+function show(d){
+  if(d[0]!==254||(d[1]!==11&&d[1]!==12)) return;
+  const t=i=>d[i]*100+d[i+1]*10+d[i+2];
+  const put=(id,v)=>$(id).textContent=v===960?'--':v+'\u00b0F';
+  put('p1',t(5));
+  if(d[1]===12){put('set',t(17));put('grill',t(20))}
+  else put('grill',t(17));
+  $('state').textContent='Updated '+new Date().toLocaleTimeString();
 }
 
-document.getElementById('connect').onclick=async()=>{
+let buf='';
+function feed(text){
+  buf+=text;
+  const re=/<==BT:([\d\s]+)\[/g;
+  let m, end=0;
+  while((m=re.exec(buf))){
+    show(m[1].trim().split(/\s+/).map(Number));
+    out.textContent=m[0];
+    end=re.lastIndex;
+  }
+  buf=buf.slice(end).slice(-1000);
+}
+
+$('connect').onclick=async()=>{
   try{
-    if(!navigator.bluetooth) return log('Open this page in Chrome over https.');
     const device=await navigator.bluetooth.requestDevice(
-      {acceptAllDevices:true,optionalServices:[RPC,DBG]});
-    log('Device: '+device.name);
-    device.addEventListener('gattserverdisconnected',()=>log('Disconnected'));
+      {filters:[{namePrefix:'LFS-'}],optionalServices:[DBG]});
+    $('state').textContent='Connecting...';
+    device.addEventListener('gattserverdisconnected',
+      ()=>$('state').textContent='Disconnected. Readings are old.');
     const server=await device.gatt.connect();
-    try{
-      const c=await (await server.getPrimaryService(DBG)).getCharacteristic(DBGLOG);
-      let shown=0;
-      c.addEventListener('characteristicvaluechanged',e=>{
-        if(shown++<40) log('grill: '+dec.decode(e.target.value));
-      });
-      await c.startNotifications();
-    }catch(e){log('No status feed: '+e.message)}
-    const svc=await server.getPrimaryService(RPC);
-    data=await svc.getCharacteristic(DATA);
-    tx=await svc.getCharacteristic(TX);
-    rx=await svc.getCharacteristic(RX);
-    for(const m of ['RPC.List','PB.GetFirmwareVersion','PB.GetState']){
-      try{log(m+' -> '+await call(m))}
-      catch(e){log(m+' failed: '+e.message)}
-    }
-    log('Done.');
+    const c=await (await server.getPrimaryService(DBG)).getCharacteristic(DBGLOG);
+    const dec=new TextDecoder();
+    c.addEventListener('characteristicvaluechanged',
+      e=>feed(dec.decode(e.target.value,{stream:true})));
+    await c.startNotifications();
+    $('state').textContent='Connected. Waiting for data...';
   }catch(e){log('Error: '+e.message)}
 };
 
