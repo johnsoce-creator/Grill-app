@@ -3,47 +3,52 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Grill Monitor (test)</title>
+<title>Grill Control</title>
 <style>
 :root{color-scheme:light dark}
 body{font:16px system-ui,sans-serif;margin:16px}
-button{font-size:18px;padding:12px 16px;margin:0 8px 8px 0}
-b{display:block;font-size:56px;margin-bottom:12px}
-#info{user-select:text}
-pre{white-space:pre-wrap;word-break:break-all;font-size:13px}
+button,select{font-size:22px;padding:12px 16px;margin:0 8px 8px 0}
+b{display:block;font-size:56px;margin-bottom:8px}
+#alert{color:#e33;font-weight:bold;font-size:20px}
+pre{white-space:pre-wrap;word-break:break-all;font-size:12px}
 </style>
 </head>
 <body>
-<h1>Grill Monitor (test)</h1>
-<p>Read-only: it asks the grill for information and changes nothing.</p>
+<h1>Grill Control</h1>
 <button id="connect">Connect</button>
-<button id="copy">Copy log</button>
-<button id="save" disabled>Save grill code</button>
 <p id="state">Not connected</p>
+<p id="alert"></p>
 <div>Grill<b id="grill">--</b></div>
 <div>Set to<b id="set">--</b></div>
 <div>Probe 1<b id="p1">--</b></div>
-<p>Captured messages (kept while connected):</p>
-<pre id="events"></pre>
-<pre id="info"></pre>
+<select id="target"></select>
+<button id="send" disabled>Set temperature</button>
+<p id="result"></p>
 <pre id="log"></pre>
 <script>
-// Mongoose OS Bluetooth IDs
-const DBG='5f6d4f53-5f44-4247-5f53-56435f49445f';
-const DBGLOG='306d4f53-5f44-4247-5f6c-6f675f5f5f30';
 const RPC='5f6d4f53-5f52-5043-5f53-56435f49445f';
 const DATA='5f6d4f53-5f52-5043-5f64-6174615f5f5f';
 const TX='5f6d4f53-5f52-5043-5f74-785f63746c5f';
 const RX='5f6d4f53-5f52-5043-5f72-785f63746c5f';
+const DBG='5f6d4f53-5f44-4247-5f53-56435f49445f';
+const DBGLOG='306d4f53-5f44-4247-5f6c-6f675f5f5f30';
+const $=i=>document.getElementById(i);
+let server=null, id=0;
 
-// Read-only questions for the grill
-async function ask(server,method,params){
+// The grill does not check the range, so only offer safe choices
+for(let t=180;t<=600;t+=5){
+  const o=document.createElement('option');
+  o.value=t; o.textContent=t+'\u00b0F';
+  $('target').appendChild(o);
+}
+$('target').value='250';
+
+async function ask(method,params){
   const svc=await server.getPrimaryService(RPC);
   const data=await svc.getCharacteristic(DATA);
   const tx=await svc.getCharacteristic(TX);
   const rx=await svc.getCharacteristic(RX);
-  const body=new TextEncoder().encode(JSON.stringify(
-    {id:1,method,params}));
+  const body=new TextEncoder().encode(JSON.stringify({id:++id,method,params}));
   const len=new Uint8Array(4);
   new DataView(len.buffer).setUint32(0,body.length);
   await tx.writeValue(len);
@@ -62,55 +67,36 @@ async function ask(server,method,params){
     got+=part.byteLength;
     text+=dec.decode(part,{stream:true});
   }
-  return text;
+  return JSON.parse(text);
 }
 
-let code='';
-async function readFile(server,filename){
-  let text='', offset=0, left=1;
-  while(left>0){
-    const reply=JSON.parse(await ask(server,'FS.Get',{filename,offset,len:512}));
-    if(reply.error) throw new Error(reply.error.message);
-    const chunk=atob(reply.result.data);
-    if(!chunk.length) break;
-    text+=chunk; offset+=chunk.length; left=reply.result.left;
-    $('info').textContent='Reading '+filename+': '+left+' bytes left';
-  }
-  return text;
-}
-
-const $=i=>document.getElementById(i);
-const out=$('log');
-const log=m=>out.textContent+=m+'\n';
-
-// Pull temperatures out of one status message from the grill
+// Decoded the same way the grill's own program does it
 function show(d){
   if(d[0]!==254||(d[1]!==11&&d[1]!==12)) return;
   const t=i=>d[i]*100+d[i+1]*10+d[i+2];
-  const put=(id,v)=>$(id).textContent=v===960?'--':v+'\u00b0F';
+  const put=(name,v)=>$(name).textContent=v===960?'--':v+'\u00b0F';
   put('p1',t(5));
   if(d[1]===12){put('set',t(17));put('grill',t(20))}
-  else put('grill',t(17));
+  else{
+    if(d[20]===2) put('grill',t(17));
+    else if(d[20]===1) put('set',t(17));
+    const names=['Error 1','Error 2','Error 3','High temperature','Fan error',
+      'Hot error','Motor error','Out of pellets'];
+    const bad=names.filter((n,i)=>d[22+i]===1);
+    if(d[21]!==1) bad.push('Grill reports it is off');
+    $('alert').textContent=bad.join(', ');
+  }
   $('state').textContent='Updated '+new Date().toLocaleTimeString();
-}
-
-// Keep everything except the routine temperature polling
-const seen=[];
-function capture(text){
-  if(/<==BT:\s+254 01[12]|=> BT: 0xFE 0x0[BC]/.test(text)) return;
-  seen.push(new Date().toLocaleTimeString()+' '+text.trim());
-  if(seen.length>80) seen.shift();
-  $('events').textContent=seen.join('\n');
 }
 
 let buf='';
 function feed(text){
+  if(/=> BT: 0xFE 0x05/.test(text)) $('log').textContent='Sent to controller: '+text.trim();
   buf+=text;
   const re=/<==BT:([\d\s]+)\[/g;
   let m, end=0;
   while((m=re.exec(buf))){
     show(m[1].trim().split(/\s+/).map(Number));
-    out.textContent=m[0];
     end=re.lastIndex;
   }
   buf=buf.slice(end).slice(-1000);
@@ -121,38 +107,34 @@ $('connect').onclick=async()=>{
     const device=await navigator.bluetooth.requestDevice(
       {filters:[{namePrefix:'LFS-'}],optionalServices:[DBG,RPC]});
     $('state').textContent='Connecting...';
-    device.addEventListener('gattserverdisconnected',
-      ()=>$('state').textContent='Disconnected. Readings are old.');
-    const server=await device.gatt.connect();
+    device.addEventListener('gattserverdisconnected',()=>{
+      $('state').textContent='Disconnected. Readings are old.';
+      $('send').disabled=true;
+    });
+    server=await device.gatt.connect();
     const c=await (await server.getPrimaryService(DBG)).getCharacteristic(DBGLOG);
     const dec=new TextDecoder();
     c.addEventListener('characteristicvaluechanged',
-      e=>{
-      const text=dec.decode(e.target.value,{stream:true});
-      capture(text); feed(text);
-    });
+      e=>feed(dec.decode(e.target.value,{stream:true})));
     await c.startNotifications();
     $('state').textContent='Connected. Waiting for data...';
-    code='';
-    try{
-      // Only these two program files. Never the key or config files.
-      for(const name of ['init.js','app.js']){
-        const text=await readFile(server,name);
-        code+='===== '+name+' =====\n'+text+'\n';
-      }
-      $('info').textContent='Done. Tap Save grill code.';
-      $('save').disabled=false;
-    }catch(e){$('info').textContent='Read failed: '+e.message}
-  }catch(e){log('Error: '+e.message)}
+    $('send').disabled=false;
+  }catch(e){$('state').textContent='Error: '+e.message}
 };
 
-document.getElementById('copy').onclick=()=>navigator.clipboard.writeText($('events').textContent+'\n'+$('info').textContent+'\n'+out.textContent);
-
-$('save').onclick=()=>{
-  const link=document.createElement('a');
-  link.href=URL.createObjectURL(new Blob([code],{type:'text/plain'}));
-  link.download='grill-code.txt';
-  link.click();
+$('send').onclick=async()=>{
+  const amount=Number($('target').value);
+  if(!confirm('Set the grill to '+amount+'\u00b0F?')) return;
+  $('send').disabled=true;
+  $('result').textContent='Sending...';
+  try{
+    const reply=await ask('SetTemperature',{target:'grill',amount});
+    const message=reply.result?reply.result.message:reply.error.message;
+    $('result').textContent=message.includes('"amount"')
+      ?'Sent. Check that "Set to" and the grill screen change.'
+      :'Not accepted: '+message;
+  }catch(e){$('result').textContent='Failed: '+e.message+'. Check the grill screen.'}
+  $('send').disabled=!server.connected;
 };
 </script>
 </body>
